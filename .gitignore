@@ -1,21 +1,19 @@
 # Virtual environment
-Scripts/
 Lib/
+Scripts/
 Include/
-share/
 pyvenv.cfg
-*.pyc
+
+# Python cache
 __pycache__/
+*.py[cod]
+
+# SQLite
+*.sqlite3
 
 # Environment variables
 .env
-
-# Database
-db.sqlite3
-
-# Django
-staticfiles/
-media/
+.env.*
 
 # IDE
 .vscode/
