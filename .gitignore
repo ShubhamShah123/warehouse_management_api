@@ -1,0 +1,22 @@
+# Virtual environment
+Scripts/
+Lib/
+Include/
+share/
+pyvenv.cfg
+*.pyc
+__pycache__/
+
+# Environment variables
+.env
+
+# Database
+db.sqlite3
+
+# Django
+staticfiles/
+media/
+
+# IDE
+.vscode/
+.idea/
