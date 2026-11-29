@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 
-from .models import WarehouseLocation, Pallet, OccupancyHistory, StockOperation, Shuttle
+from .models import WarehouseLocation, Pallet, Product, OccupancyHistory, StockOperation, Shuttle
 
 # Create your views here.
 
@@ -36,24 +36,34 @@ def get_occupied_locations(selected_date):
 
 # Dashboard View
 class DashboardView(APIView):
+	"""
+	First designed this for Auditor for read-only access
+	Now making changes for Technician again for read-only access but he/she cannot send the 
+	date to get past data only the current data he/she will get.
+	"""
 	permission_classes = [IsAuthenticated]
 
 	def get(self, request):
+		role = request.user.role
+
 		# only admin and auditor and not technician
-		if request.user.role not in ['ADMIN', 'AUDITOR']:
+		if role not in ['ADMIN', 'AUDITOR', 'TECHNICIAN']:
 			return Response({'error': 'No permission to access the dashboard.'}, status=status.HTTP_403_FORBIDDEN)
 
 		# Read the date parameter
+		today = timezone.localdate()
 		query_date = request.query_params.get('date')
-		if query_date:
+
+		if role == 'TECHNICIAN' and query_date:
+			return Response({'error': 'Technicians are not authorized to view past data.'}, status=status.HTTP_403_FORBIDDEN)
+
+		if role in ['ADMIN', 'AUDITOR'] and query_date:
 			try:
 				selected_date = date.fromisoformat(query_date)
 			except ValueError:
 				return Response({'error': 'Invalid date format. Use YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
 		else:
-			selected_date = timezone.localdate()
-
-		today = timezone.localdate()
+			selected_date = today
 		
 		if selected_date > today:
 			return Response({'error': 'Future dates not supported'}, status=status.HTTP_400_BAD_REQUEST)
@@ -74,12 +84,12 @@ class DashboardView(APIView):
 		occupied_percentage = (round((occupied / total_locations) * 100, 2) if total_locations > 0 else 0)
 
 		return Response({
-            'date': selected_date,
-            'total_storage_locations': total_locations,
-            'occupied_locations': occupied,
-            'free_locations': free,
-            'occupied_percentage': occupied_percentage
-        })
+			'date': selected_date,
+			'total_storage_locations': total_locations,
+			'occupied_locations': occupied,
+			'free_locations': free,
+			'occupied_percentage': occupied_percentage
+		})
 
 # History Data
 class OccpancyHistoryView(APIView):
@@ -135,34 +145,50 @@ class OccpancyHistoryView(APIView):
 
 # WarehouseLocationsView
 class StorageLocationView(APIView):
-	persmission_classes = [IsAuthenticated]
+	permission_classes = [IsAuthenticated]
 
 	def get(self, request):
-		if request.user.role not in ['ADMIN', 'AUDITOR']:
+		role = request.user.role
+		if  role not in ['ADMIN', 'AUDITOR', 'TECHNICIAN']:
 			return Response({'error': 'No permission to view the storage locations.'}, status=status.HTTP_403_FORBIDDEN)
 
+		query_date = request.query_params.get('date')
+
+		if role == 'TECHNICIAN' and query_date:
+			return Response({'error': 'Technicians are not authorized to view past data.'}, status=status.HTTP_403_FORBIDDEN)
+
+		today = timezone.localdate()
+				
 		# Find the latest operation in db
 		latest_operation = StockOperation.objects.order_by('-performed_at').first()
+
+		
 
 		if latest_operation is None:
 			return Response({'error': 'No operation history available.'}, status=status.HTTP_404_NOT_FOUND)
 
-		latest_date = timezone.localdate(latest_operation.performed_at)
 		# Read the date
-		query_date = request.query_params.get('date')
+		
+		if role == 'TECHNICIAN':
+			selected_date = today
 
-		if query_date:
+		elif role in ['ADMIN', 'AUDITOR'] and query_date:
 			try:
 				selected_date = date.fromisoformat(query_date)
 			except ValueError:
 				return Response({'error': 'Invalid date format. Use YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
 		else:
-			selected_date = latest_date
+			selected_date = timezone.localdate(latest_operation.performed_at) if latest_operation else today 
 
 		if selected_date > timezone.localdate():
 			return Response({'error': 'Future dates not supported'}, status=status.HTTP_400_BAD_REQUEST)
 
-		operations = StockOperation.objects.filter(performed_at__date__lte=selected_date).select_related('pallet', 'location').order_by('pallet_id', '-performed_at', '-id')
+		operations = StockOperation.objects.all()
+
+		if role in ['ADMIN', 'AUDITOR']:		
+			operations = operations.filter(performed_at__date__lte=selected_date)
+
+		operations = operations.select_related('pallet', 'location').order_by('pallet_id', '-performed_at', '-id')
 
 		latest_pallet_operation = {}
 		for op in operations:
@@ -172,15 +198,14 @@ class StorageLocationView(APIView):
 		occ_locations = {}
 
 		for p_id, op in latest_pallet_operation.items():
-			if op.operation_type == 'LOAD':
-				if op.location.location_type == 'STORAGE':
-					occ_locations[op.location_id] = {
-						'id': p_id,
-						'pallet_number': op.pallet.pallet_number,
-						'product_name': op.product_name,
-						'barcode': op.barcode,
-						'quantity': op.quantity
-					}
+			if op.operation_type == 'LOAD' and op.location and op.location.location_type == 'STORAGE':
+				occ_locations[op.location_id] = {
+					'id': p_id,
+					'pallet_number': op.pallet.pallet_number,
+					'product_name': op.product_name,
+					'barcode': op.barcode,
+					'quantity': op.quantity
+				}
 
 		# Get all locations
 		locations = WarehouseLocation.objects.order_by('row', 'column')
@@ -238,17 +263,17 @@ class LocationDetailView(APIView):
 		occ_locations = get_occupied_locations(selected_date)
 		pallet = occ_locations.get(location.id)
 		return Response({
-            'date': selected_date,
-            'location': {
-                'id': location.id,
-                'code': location.code,
-                'row': location.row,
-                'column': location.column,
-                'location_type': location.location_type,
-                'is_occupied': pallet is not None
-            },
-            'pallet': pallet
-        })
+			'date': selected_date,
+			'location': {
+				'id': location.id,
+				'code': location.code,
+				'row': location.row,
+				'column': location.column,
+				'location_type': location.location_type,
+				'is_occupied': pallet is not None
+			},
+			'pallet': pallet
+		})
 
 class ShuttleDetailsView(APIView):
 	permission_classes = [IsAuthenticated]
@@ -262,23 +287,23 @@ class ShuttleDetailsView(APIView):
 
 		for shuttle_info in shuttles:
 			shuttles_data.append({
-            'id': shuttle_info.id,
-            'shuttle_number': shuttle_info.shuttle_number,
-            'status': shuttle_info.status,
-            'battery_percentage': shuttle_info.battery_percentage,
-            'updated_at': shuttle_info.updated_at
-        })
+			'id': shuttle_info.id,
+			'shuttle_number': shuttle_info.shuttle_number,
+			'status': shuttle_info.status,
+			'battery_percentage': shuttle_info.battery_percentage,
+			'updated_at': shuttle_info.updated_at
+		})
 
 
 		return Response({
-            'total_shuttles': len(shuttles_data),
-            'shuttles': shuttles_data
-        })
+			'total_shuttles': len(shuttles_data),
+			'shuttles': shuttles_data
+		})
 
 class PalletListView(APIView):
 	permission_classes = [IsAuthenticated]
 	def get(self, request):
-		if request.user.role not in ['ADMIN', 'AUDITOR']:
+		if request.user.role not in ['ADMIN', 'AUDITOR', 'TECHNICIAN']:
 			return Response({'error': 'No permission to view the storage locations.'}, status=status.HTTP_403_FORBIDDEN)
 		pallets = Pallet.objects.order_by('pallet_number')
 		results = [{'id': pal.id, 'pallet_number': pal.pallet_number} for pal in pallets]
@@ -288,9 +313,15 @@ class PalletListView(APIView):
 class PalletDetailView(APIView):
 	permission_classes = [IsAuthenticated]
 	def get(self, request, pallet_id):
-		if request.user.role not in ['ADMIN', 'AUDITOR']:
+		role = request.user.role
+		if role not in ['ADMIN', 'AUDITOR', 'TECHNICIAN']:
 			return Response({'error': 'No permission to view the storage locations.'}, status=status.HTTP_403_FORBIDDEN)
+		
+		query_date = request.query_params.get('date')
 
+		if role == 'TECHNICIAN' and query_date:
+			return Response({'error': 'Technicians are not authorized to view past data.'}, status=status.HTTP_403_FORBIDDEN)
+		
 		try:
 			pallet = Pallet.objects.select_related('product').get(id=pallet_id)
 		except Pallet.DoesNotExist:
@@ -302,8 +333,8 @@ class PalletDetailView(APIView):
 
 		latest_date = timezone.localdate(latest_op.performed_at)
 
-		query_date = request.query_params.get('date')
-		if query_date:
+		
+		if role in ['ADMIN', 'AUDITOR'] and query_date:
 			try:
 				selected_date = date.fromisoformat(query_date)
 			except ValueError:
@@ -320,19 +351,88 @@ class PalletDetailView(APIView):
 		loc_details = None
 		if is_occupied:
 			loc_details = {
-                'id': operation.location_id,
-                'code': operation.location.code,
-                'row': operation.location.row,
-                'column': operation.location.column
-            }
+				'id': operation.location_id,
+				'code': operation.location.code,
+				'row': operation.location.row,
+				'column': operation.location.column
+			}
 		return Response({
-            'date': selected_date,
-            'id': pallet.id,
-            'pallet_number': pallet.pallet_number,
-            'product_name': operation.product_name if operation else None,
-            'barcode': operation.barcode if operation else None,
-            'quantity': operation.quantity if operation else 0,
-            'capacity': pallet.capacity,
-            'is_occupied': is_occupied,
-            'location': loc_details
+			'date': selected_date,
+			'id': pallet.id,
+			'pallet_number': pallet.pallet_number,
+			'product_name': operation.product_name if operation else None,
+			'barcode': operation.barcode if operation else None,
+			'quantity': operation.quantity if operation else 0,
+			'capacity': pallet.capacity,
+			'is_occupied': is_occupied,
+			'location': loc_details
+		})
+
+# Available Pallets
+class AvailablePalletsView(APIView):
+	permission_classes = [IsAuthenticated]
+
+	def get(self, request):
+		if request.user.role not in ['ADMIN', 'TECHNICIAN']:
+			return Response({'error': 'No permission to view the available pallets.'}, status=status.HTTP_403_FORBIDDEN)
+
+		pallets = Pallet.objects.filter(current_location__isnull=True).order_by('pallet_number')
+		results = []
+		for pal in pallets:
+			results.append({
+				'id': pal.id,
+				'pallet_number': pal.pallet_number,
+				'capacity': pal.capacity
+			})
+		return Response({
+			'total_pallets': len(results),
+			'pallets': results
+		})
+
+# Available Products
+class AvailableProductsView(APIView):
+	permission_classes = [IsAuthenticated]
+	def get(self, request):
+		if request.user.role not in ['ADMIN', 'TECHNICIAN']:
+			return Response({'error': 'No permission to view the available products.'}, status=status.HTTP_403_FORBIDDEN)
+
+		products = Product.objects.all().order_by('product_name')
+		results = []
+		for prod in products:
+			results.append({
+				'id': prod.id,
+				'product_name': prod.product_name,
+				'barcode': prod.barcode,
+				'unit_price': prod.unit_price
+			})
+
+		return Response({
+			'total_products': len(results),
+			'products': results
+		})
+
+
+# Available Storage Locations
+class AvailableStorageLocationView(APIView):
+	permission_classes = [IsAuthenticated]
+
+	def get(self, request):
+		if request.user.role not in ['ADMIN', 'TECHNICIAN']:
+			return Response({'error': 'No permission to view the available storage locations.'}, status=status.HTTP_403_FORBIDDEN)
+
+		locations = WarehouseLocation.objects.filter(location_type='STORAGE',pallet__isnull=True).order_by('row', 'column')
+
+		results = []
+
+		for loc in locations:
+			results.append({
+                'id': loc.id,
+                'code': loc.code,
+                'row': loc.row,
+                'column': loc.column
+            })
+
+		return Response({
+            'total_locations': len(results),
+            'locations': results
         })
