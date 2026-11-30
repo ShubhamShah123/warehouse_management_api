@@ -3,6 +3,8 @@ from datetime import date, datetime, timedelta
 from django.utils import timezone
 from django.shortcuts import render
 
+from django.db import transaction, IntegrityError
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -33,6 +35,38 @@ def get_occupied_locations(selected_date):
 					'quantity': op.quantity
 				}
 	return occ_locations
+
+def update_occupancy_history():
+	today = timezone.localdate()
+
+	total_locations = WarehouseLocation.objects.filter(location_type='STORAGE').count()
+	occupied_count = Pallet.objects.filter(current_location__location_type='STORAGE').count()
+	OccupancyHistory.objects.update_or_create(
+		history_date=today,
+		defaults={
+			"occupied_count": occupied_count,
+			"free_count": total_locations - occupied_count,
+			"source": "ACTUAL"
+		}
+	)
+
+def reserve_shuttle():
+	with transaction.atomic():
+		shuttle = Shuttle.objects.select_for_update().filter(status='IDLE').order_by('id').first()
+		if shuttle is None:
+			return None
+
+		shuttle.status = 'BUSY'
+		shuttle.save(update_fields=['status', 'updated_at'])
+
+		return shuttle
+
+def release_shuttle(shuttle):
+	if shuttle is not None:
+		with transaction.atomic():
+			shuttle = Shuttle.objects.select_for_update().get(id=shuttle.id)
+			shuttle.status = 'IDLE'
+			shuttle.save(update_fields=['status', 'updated_at'])
 
 # Dashboard View
 class DashboardView(APIView):
@@ -230,6 +264,7 @@ class StorageLocationView(APIView):
 			'locations': results
 		})
 
+# Location Detail View
 class LocationDetailView(APIView):
 	permission_classes = [IsAuthenticated]
 
@@ -275,6 +310,7 @@ class LocationDetailView(APIView):
 			'pallet': pallet
 		})
 
+# Shuttles Details
 class ShuttleDetailsView(APIView):
 	permission_classes = [IsAuthenticated]
 	def get(self, request):
@@ -300,6 +336,7 @@ class ShuttleDetailsView(APIView):
 			'shuttles': shuttles_data
 		})
 
+# Getting the list of pallets
 class PalletListView(APIView):
 	permission_classes = [IsAuthenticated]
 	def get(self, request):
@@ -310,6 +347,7 @@ class PalletListView(APIView):
 
 		return Response({'total_pallets': len(results), 'pallets': results})
 
+# Getting the details of a single pallet
 class PalletDetailView(APIView):
 	permission_classes = [IsAuthenticated]
 	def get(self, request, pallet_id):
@@ -411,7 +449,6 @@ class AvailableProductsView(APIView):
 			'products': results
 		})
 
-
 # Available Storage Locations
 class AvailableStorageLocationView(APIView):
 	permission_classes = [IsAuthenticated]
@@ -436,3 +473,237 @@ class AvailableStorageLocationView(APIView):
             'total_locations': len(results),
             'locations': results
         })
+
+# Loading Pallet API
+"""
+The request body we get from frontend:
+{
+    "pallet_id": 2,
+    "pallet_number": "PL_002",
+    "product_id": 3,
+    "product_name": "Keyboard",
+    "barcode": "BC100003",
+    "quantity": 10,
+    "destination_id": 7,
+    "destination_code": "B2"
+}
+"""
+class LoadPalletView(APIView):
+	permission_classes = [IsAuthenticated]
+
+	def post(self, request):
+		if request.user.role not in ['ADMIN', 'TECHNICIAN']:
+			return Response({'error': 'No permission to load the pallets.'}, status=status.HTTP_403_FORBIDDEN)
+
+		pallet_id = request.data.get("pallet_id")
+		pallet_number = request.data.get("pallet_number")
+		product_id = request.data.get("product_id")
+		product_name = request.data.get("product_name")
+		barcode = request.data.get("barcode")
+		quantity = request.data.get("quantity")
+		destination_id = request.data.get("destination_id")
+		destination_code = request.data.get("destination_code")
+
+		required_fields =[pallet_id, pallet_number, product_id, product_name,
+						barcode, quantity, destination_id, destination_code]
+
+		if any(val is None or val == "" for val in required_fields) or quantity is None:
+			return Response({'error': 'All fields required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+		# Validating quantity
+		try:
+			if isinstance(quantity, bool): raise ValueError
+			quantity = int(quantity)
+
+			if quantity <= 0: raise ValueError
+		except (ValueError, TypeError):
+			raise Response({'error': 'Quantity must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
+
+
+		shuttle = reserve_shuttle()
+		if shuttle is None:
+			return Response({'error': 'NO shuttle is currently available'}, status=status.HTTP_409_CONFLICT)
+
+		try:
+			with transaction.atomic():
+				# Locking the destination
+				location = WarehouseLocation.objects.select_for_update.get(id=destination_id) 
+				
+				if location.location_type != 'STORAGE':
+					raise Response({'error': 'Destination must be a storage location.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				if location.code != destination_code:
+					raise Response({'error': 'Destination code do no match with the ID.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				# Lock the pallet
+				pallet = Pallet.objects.select_for_update().get(id=pallet_id)
+
+				if pallet.pallet_number != pallet_number:
+					raise Response({'error': 'Pallet number and ID do not match.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				if pallet.current_location_id is not None:
+					raise Response({'error': f'Pallet {pallet_number} already in storage.'}, status=status.HTTP_409_CONFLICT)
+
+				if Pallet.objects.filter(current_location=location).exists():
+					raise Response({'error': 'Destination already occupied.'}, status=status.HTTP_409_CONFLICT)
+
+				# Finding the product and validating the details
+				product = Product.objects.get(id=product_id)
+
+				if (product.product_name != product_name or product.barcode != barcode):
+					raise Response({'error': 'Product details do not match.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				if quantity > pallet.capacity:
+					raise Response({'error': f'Quantity exceeds the capacity of {pallet.capacity}'}, status=status.HTTP_400_BAD_REQUEST)
+
+				# Updating pallet
+				pallet.product = product
+				pallet.quantity = quantity
+				pallet.current_location = location
+				pallet.save()
+
+				# Creating the operation history
+				StockOperation.objects.create(
+					pallet=pallet,
+					operation_type='LOAD',
+					location=location,
+					product_name=product.product_name,
+					barcode=product.barcode,
+					quantity=quantity,
+					performed_by=request.user
+				)
+
+				update_occupancy_history()
+
+				return Response({
+					"message": "Pallet loaded successfully.",
+					"pallet_id": pallet.id,
+					"pallet_number": pallet.pallet_number,
+					"product_id": product.id,
+					"product_name": product.product_name,
+					"barcode": product.barcode,
+					"quantity": quantity,
+					"location_id": location.id,
+					"location_code": location.code,
+				}, status=status.HTTP_200_OK)
+				
+		except WarehouseLocation.DoesNotExist:
+			return Response({'error': 'Destination location not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+		except Pallet.DoesNotExist:
+			return Response({'error': 'Pallet not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+		except Product.DoesNotExist:
+			return Response({'error': 'Product not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+		except IntegrityError:
+			return Response({'error': 'Pallet or Destination was changed. Please Refresh.'}, status=status.HTTP_409_CONFLICT)
+
+		finally:
+			release_shuttle(shuttle)
+
+
+# Unloading API
+"""
+This is what we getting from front end:
+{
+    "id": 2,
+    "code": "B1",
+    "row": 1,
+    "column": 2,
+    "location_type": "STORAGE",
+    "is_occupied": true,
+    "pallet": {
+        "id": 16,
+        "pallet_number": "PL_016",
+        "product_name": "Laptop",
+        "barcode": "BC100001",
+        "quantity": 39
+    }
+}
+"""
+class UnloadPalletView(APIView):
+	permission_classes = [IsAuthenticated]
+
+	def post(self, request):
+		if request.user.role not in ['ADMIN', 'TECHNICIAN']:
+			return Response({'error': 'No permission to load the pallets.'}, status=status.HTTP_403_FORBIDDEN)
+
+		location_id = request.data.get("id")
+		location_code = request.data.get("code")
+
+		if not location_id or not location_code:
+			return Response({'error': 'Location ID and Location code are needed.'}, status=status.HTTP_400_BAD_REQUEST)
+
+		shuttle = reserve_shuttle()
+		if shuttle is None:
+			return Response({'error': 'NO shuttle is currently available'}, status=status.HTTP_409_CONFLICT)
+
+		try:
+			with transaction.atomic():
+				# Locking and getting the location details
+				location = WarehouseLocation.objects.select_for_update().get(id=location_id)
+
+				if location.code != location_code:
+					return Response({'error': 'Location ID and Location code do not match.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				if location.location_type != 'STORAGE':
+					return Response({'error': 'Only storage location can be unloaded.'}, status=status.HTTP_400_BAD_REQUEST)
+
+				# Get the pallet details at the location
+				pallet = Pallet.objects.select_for_update().filter(current_location = location).first()
+
+				if pallet is None:
+					return Response({'error': 'Location is empty.'}, status=status.HTTP_409_CONFLICT)
+
+				product = pallet.product
+				if product is None or pallet.quantity <= 0:
+					return Response({'error': 'Pallet data incomplete. Cannot unload'}, status=status.HTTP_400_BAD_REQUEST)
+
+				# Get details before clearing
+				unload_qty = pallet.quantity
+
+				# Make the operation history
+				StockOperation.objects.create(
+					pallet=pallet,
+                    operation_type="UNLOAD",
+                    location=location,
+                    product_name=product.product_name,
+                    barcode=product.barcode,
+                    quantity=unload_qty,
+                    performed_by=request.user,
+				)
+
+				# Clearing the pallet
+				pallet.current_location = None
+				pallet.product = None
+				pallet.quantity = 0
+				pallet.save()
+
+				update_occupancy_history()
+
+				return Response(
+					{
+						"message": "Pallet unloaded successfully.",
+						"pallet_id": pallet.id,
+						"pallet_number": pallet.pallet_number,
+						"product_name": product.product_name,
+						"barcode": product.barcode,
+						"quantity": unload_qty,
+						"location_id": location.id,
+						"location_code": location.code,
+						"status": "FREE",
+					},
+					status=status.HTTP_200_OK,
+				)
+				
+		except WarehouseLocation.DoesNotExist:
+			return Response({'error': 'Destination location not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+		except IntegrityError:
+			return Response({'error': 'Location was changed by another operation. Please Refresh.'}, status=status.HTTP_409_CONFLICT)
+		
+		finally:
+			release_shuttle(shuttle)
+
+# 
