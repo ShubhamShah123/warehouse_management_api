@@ -4,7 +4,7 @@ from django.urls import path
 from .views import DashboardView, OccpancyHistoryView, StorageLocationView, LocationDetailView
 from .views import ShuttleDetailsView, PalletListView, PalletDetailView
 from .views import AvailableStorageLocationView, AvailableProductsView, AvailablePalletsView
-from .views import UnloadPalletView
+from .views import UnloadPalletView, LoadPalletView
 
 urlpatterns = [
     path('dashboard/summary',DashboardView.as_view(),name='dashboard-summary' ),
@@ -20,4 +20,5 @@ urlpatterns = [
     path('available-locations', AvailableStorageLocationView.as_view()),
 
     path("unload-pallet", UnloadPalletView.as_view(), name="unload-pallet"),
+    path("load-pallet", LoadPalletView.as_view(), name="load-pallet"),
 ]

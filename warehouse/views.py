@@ -517,7 +517,7 @@ class LoadPalletView(APIView):
 
 			if quantity <= 0: raise ValueError
 		except (ValueError, TypeError):
-			raise Response({'error': 'Quantity must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
+			return Response({'error': 'Quantity must be a positive number'}, status=status.HTTP_400_BAD_REQUEST)
 
 
 		shuttle = reserve_shuttle()
@@ -527,34 +527,34 @@ class LoadPalletView(APIView):
 		try:
 			with transaction.atomic():
 				# Locking the destination
-				location = WarehouseLocation.objects.select_for_update.get(id=destination_id) 
+				location = WarehouseLocation.objects.select_for_update().get(id=destination_id) 
 				
 				if location.location_type != 'STORAGE':
-					raise Response({'error': 'Destination must be a storage location.'}, status=status.HTTP_400_BAD_REQUEST)
+					return Response({'error': 'Destination must be a storage location.'}, status=status.HTTP_400_BAD_REQUEST)
 
 				if location.code != destination_code:
-					raise Response({'error': 'Destination code do no match with the ID.'}, status=status.HTTP_400_BAD_REQUEST)
+					return Response({'error': 'Destination code do no match with the ID.'}, status=status.HTTP_400_BAD_REQUEST)
 
 				# Lock the pallet
 				pallet = Pallet.objects.select_for_update().get(id=pallet_id)
 
 				if pallet.pallet_number != pallet_number:
-					raise Response({'error': 'Pallet number and ID do not match.'}, status=status.HTTP_400_BAD_REQUEST)
+					return Response({'error': 'Pallet number and ID do not match.'}, status=status.HTTP_400_BAD_REQUEST)
 
 				if pallet.current_location_id is not None:
-					raise Response({'error': f'Pallet {pallet_number} already in storage.'}, status=status.HTTP_409_CONFLICT)
+					return Response({'error': f'Pallet {pallet_number} already in storage.'}, status=status.HTTP_409_CONFLICT)
 
 				if Pallet.objects.filter(current_location=location).exists():
-					raise Response({'error': 'Destination already occupied.'}, status=status.HTTP_409_CONFLICT)
+					return Response({'error': 'Destination already occupied.'}, status=status.HTTP_409_CONFLICT)
 
 				# Finding the product and validating the details
 				product = Product.objects.get(id=product_id)
 
 				if (product.product_name != product_name or product.barcode != barcode):
-					raise Response({'error': 'Product details do not match.'}, status=status.HTTP_400_BAD_REQUEST)
+					return Response({'error': 'Product details do not match.'}, status=status.HTTP_400_BAD_REQUEST)
 
 				if quantity > pallet.capacity:
-					raise Response({'error': f'Quantity exceeds the capacity of {pallet.capacity}'}, status=status.HTTP_400_BAD_REQUEST)
+					return Response({'error': f'Quantity exceeds the capacity of {pallet.capacity}'}, status=status.HTTP_400_BAD_REQUEST)
 
 				# Updating pallet
 				pallet.product = product
