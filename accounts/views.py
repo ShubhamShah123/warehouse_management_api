@@ -36,6 +36,7 @@ class LoginView(APIView):
 				'first_name': user.first_name,
 				'last_name': user.last_name,
 				'role': user.role,
+				'password_changed_by_admin': user.password_changed_by_admin,
 			}
 		}, status=status.HTTP_200_OK)
 
@@ -53,9 +54,18 @@ class ProfileView(APIView):
 			"first_name": user.first_name,
 			"last_name": user.last_name,
 			"role": user.role,
-			"is_active": user.is_active
+			"is_active": user.is_active,
+			"password_changed_by_admin": user.password_changed_by_admin
 		}, status=status.HTTP_200_OK)
 
+
+class PasswordChangeAcknowledge(APIView):
+	permission_classes = [IsAuthenticated]
+	def post(self, request):
+		user = request.user
+		user.password_changed_by_admin = False
+		user.save(update_fields=['password_changed_by_admin'])
+		return Response({'message': 'Password Changed By ADMIN'}, status=status.HTTP_200_OK)
 
 class UserListView(APIView):
 	permission_classes = [IsAdminUser]

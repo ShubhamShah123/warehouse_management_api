@@ -25,6 +25,7 @@ class User(AbstractBaseUser):
     first_name = models.CharField(max_length=150)
     last_name = models.CharField(max_length=150)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
+    password_changed_by_admin = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     last_login = None
 

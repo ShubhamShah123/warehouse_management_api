@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from .views import LoginView, ProfileView, UserListView, UserDetailView
+from .views import LoginView, ProfileView, UserListView, UserDetailView,PasswordChangeAcknowledge
 
 
 urlpatterns = [
@@ -11,4 +11,5 @@ urlpatterns = [
     path('users', UserListView.as_view(), name='user_list'),
     path('users/<int:user_id>', UserDetailView.as_view(), name='user_detail'),
     path('users/<int:user_id>/status',UserDetailView.as_view(),name='user_status'),
+    path('password-change/acknowledge',PasswordChangeAcknowledge.as_view(), name='password_change_ack')
 ]
