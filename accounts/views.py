@@ -45,6 +45,8 @@ class ProfileView(APIView):
 
 	def get(self, request):
 		user = request.user
+		if not user.is_active:
+			return Response({'message': 'Your account is deactivated.'},status=status.HTTP_403_FORBIDDEN)
 		return Response({
 			"id": user.id,
 			"username": user.username,
@@ -59,7 +61,10 @@ class UserListView(APIView):
 	permission_classes = [IsAdminUser]
 	# Gets the list of users
 	def get(self, request):
-		users = User.objects.all().values('id','username','first_name', 'last_name', 'role', 'is_active')
+		if request.user.role != 'ADMIN':
+			return Response({'error': 'No permission to access the list of uers'}, status=status.HTTP_403_FORBIDDEN)
+		
+		users = User.objects.exclude(role='ADMIN').values('id', 'username', 'role', 'is_active', 'first_name', 'last_name')
 
 		return Response({
 			'count': users.count(),
@@ -119,7 +124,7 @@ class UserDetailView(APIView):
 		return Response({'message': 'User updated successfully.','user': serializer.data},
 									status=status.HTTP_200_OK)
 
-	# Updating the role of the user
+	# Updating is_active
 	def patch(self, request, user_id):
 		try:
 			user = User.objects.get(id=user_id)

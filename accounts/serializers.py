@@ -47,9 +47,20 @@ class UserCreateSerializer(serializers.ModelSerializer):
 		return user
 
 class UserUpdateSerializer(serializers.ModelSerializer):
+	password = serializers.CharField(write_only=True, required=False, allow_blank=False)
 	class Meta:
 		model = User
-		fields = ['first_name', 'last_name', 'role']
+		fields = ['first_name', 'last_name', 'role', 'is_active', 'password']
+
+	def update(self, instance, validated_data):
+		password = validated_data.pop('password', None)
+		for key, val in validated_data.items():
+			setattr(instance, key, val)
+		if password:
+			instance.set_password(password)
+		instance.save()
+		return instance
+			
 
 class UserStatusSerializer(serializers.ModelSerializer):
     class Meta:
