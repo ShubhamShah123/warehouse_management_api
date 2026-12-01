@@ -1,0 +1,15 @@
+{
+	"env": {
+    "DJANGO_ALLOWED_HOSTS": "127.0.0.1,localhost",
+    "CORS_ALLOWED_ORIGINS": "{ui_url}"
+  },
+  "setup_commands": [
+    "python manage.py populate_users",
+    "python manage.py populate_warehouse",
+    "python manage.py populate_products",
+    "python manage.py populate_pallets",
+    "python manage.py populate_occupancy",
+    "python manage.py populate_shuttles",
+    "python manage.py populate_stock_operations"
+  ]
+}

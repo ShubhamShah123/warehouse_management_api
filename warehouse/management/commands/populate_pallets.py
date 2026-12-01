@@ -74,14 +74,6 @@ class Command(BaseCommand):
 
         # Create all pallets inside one database transaction
         with transaction.atomic():
-
-            # Delete existing pallet records
-            deleted_count, _ = Pallet.objects.all().delete()
-
-            self.stdout.write(
-                f"Deleted {deleted_count} existing pallet records."
-            )
-
             # Create 10 loaded pallets
             for i, pallet_data in enumerate(loaded_pallets):
                 location = storage_locations[i]
