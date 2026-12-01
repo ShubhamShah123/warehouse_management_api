@@ -61,6 +61,18 @@ class Pallet(models.Model):
 		blank=True,
 		related_name='pallet'
 	)
+
+	# Added to test the concurrenty of 2 technicians
+	class Meta:
+		constraints = [
+			models.UniqueConstraint(
+				fields=['current_location'],
+				condition=models.Q(current_location__isnull=False),
+				name='unique_pallet_storage_location'
+			)
+		]
+		
+
 	def __str__(self):
 		return self.pallet_number
 
